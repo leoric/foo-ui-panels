@@ -489,6 +489,34 @@ std::string SkinEngine::problem_tooltip(const std::string& label) const {
     return t + "\n" + tr("Click to edit the code (View \xe2\x80\xba Panels UI \xe2\x80\xba Show script problems hides this).");
 }
 
+t_size SkinEngine::viewed_playlist() {
+    auto pm = playlist_manager::get();
+    if (m_viewPinned) {
+        t_size idx = pfc_infinite;
+        try { idx = playlist_manager_v5::get()->find_playlist_by_guid(m_viewGuid); } catch (...) {}
+        if (idx != pfc_infinite) return idx;
+        m_viewPinned = false;  // the pinned playlist is gone
+        ++m_viewGen;
+    }
+    return pm->get_active_playlist();
+}
+
+bool SkinEngine::set_viewed_playlist(t_size index) {
+    auto pm = playlist_manager::get();
+    if (index == pfc_infinite || index == pm->get_active_playlist()) {
+        if (m_viewPinned) { m_viewPinned = false; ++m_viewGen; repaint_all(); }
+        return true;
+    }
+    GUID g;
+    try { g = playlist_manager_v5::get()->playlist_get_guid(index); } catch (...) { return false; }
+    if (m_viewPinned && m_viewGuid == g) return true;
+    m_viewPinned = true;
+    m_viewGuid = g;
+    ++m_viewGen;
+    repaint_all();
+    return true;
+}
+
 void SkinEngine::repaint_all() {
     if (m_main) m_main->invalidate();
     for (auto& [name, s] : m_panels)

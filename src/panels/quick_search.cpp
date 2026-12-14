@@ -104,7 +104,9 @@ void QuickSearch::run_search() {
     pm->playlist_clear(resultsIdx);
     pm->playlist_add_items(resultsIdx, hits, bit_array_false());
     pm->set_active_playlist(resultsIdx);
-    if (m_engine) m_engine->repaint_all();
+    // Activating a playlist that is already active raises no event, so release any playlist the
+    // manager pinned in the playlist panels: they must show the results.
+    if (m_engine) { m_engine->set_viewed_playlist(pfc_infinite); m_engine->repaint_all(); }
     search_server(query);
 }
 

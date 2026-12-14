@@ -33,13 +33,13 @@ private:
     pfc::string8 m_field, m_value;
 };
 
-void SkinEngine::add_files(const std::vector<std::string>& paths, t_size at) {
+void SkinEngine::add_files(const std::vector<std::string>& paths, t_size at, t_size playlist) {
     if (paths.empty()) return;
     pfc::list_t<const char*> urls;
     for (auto& p : paths) urls.add_item(p.c_str());
-    auto notify = process_locations_notify::create([at](metadb_handle_list_cref items) {
+    auto notify = process_locations_notify::create([at, playlist](metadb_handle_list_cref items) {
         auto pm = playlist_manager::get();
-        t_size pl = pm->get_active_playlist();
+        t_size pl = playlist != pfc_infinite && playlist < pm->get_playlist_count() ? playlist : pm->get_active_playlist();
         if (pl == pfc_infinite) { pl = pm->create_playlist_autoname(); pm->set_active_playlist(pl); }
         const t_size n = pm->playlist_get_item_count(pl);
         const t_size base = (at == pfc_infinite || at > n) ? n : at;

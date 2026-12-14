@@ -336,6 +336,7 @@ bool LibraryTree::on_key_down(int key, unsigned) {
 }
 
 void LibraryTree::play_album(const Album& al, bool replace, int start) {
+    if (m_engine) m_engine->set_viewed_playlist(pfc_infinite);  // show the active playlist the tracks go to
     if (al.remote && al.items.empty()) {
         auto api = navidrome_library();
         if (api.is_valid()) api->play_album(al.id.c_str(), replace, replace);
@@ -359,6 +360,7 @@ void LibraryTree::play_album(const Album& al, bool replace, int start) {
 }
 
 void LibraryTree::play_artist(const Artist& ar, bool replace) {
+    if (m_engine) m_engine->set_viewed_playlist(pfc_infinite);  // show the active playlist the tracks go to
     if (!ar.remote_id.empty()) {
         auto api = navidrome_library();
         if (api.is_valid()) api->play_artist(ar.remote_id.c_str(), replace, replace);
@@ -408,6 +410,7 @@ void LibraryTree::context_menu(int item, int x, int y) {
     else if (cmd == 6) activate(item);
     else if (cmd == 7) {
         metadb_handle_list one; one.add_item(m_artists[n.a].albums[n.b].items[(size_t)n.c]);
+        if (m_engine) m_engine->set_viewed_playlist(pfc_infinite);
         playlist_manager::get()->activeplaylist_add_items(one, bit_array_false());
     }
 }

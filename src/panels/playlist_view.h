@@ -58,21 +58,31 @@ private:
     std::map<std::string, service_ptr_t<titleformat_object>> m_scripts;
 
     const GroupedRows& layout();
-    struct Events : playlist_callback_single_impl_base {
+    // Listens to every playlist but only reacts to the one being shown (see SkinEngine::viewed_playlist).
+    struct Events : playlist_callback_impl_base {
         explicit Events(PlaylistView* v);
         PlaylistView* m_v;
+        bool mine(t_size p) const { return p == m_v->pl(); }
         void changed() { m_v->m_dirty = true; m_v->invalidate(); }
         void unsorted() { if (!m_v->m_sorting) m_v->m_sort = SortState{}; }
-        void on_items_added(t_size, metadb_handle_list_cref, const bit_array&) override { unsorted(); changed(); }
-        void on_items_reordered(const t_size*, t_size) override { unsorted(); changed(); }
-        void on_items_removed(const bit_array&, t_size, t_size) override { m_v->m_anchor = -1; changed(); }
-        void on_items_modified(const bit_array&) override { changed(); }
-        void on_items_replaced(const bit_array&, const pfc::list_base_const_t<playlist_callback::t_on_items_replaced_entry>&) override { changed(); }
-        void on_playlist_switch() override { m_v->m_restoreScroll = true; m_v->m_anchor = -1; m_v->m_sort = SortState{}; changed(); }
-        void on_items_selection_change(const bit_array&, const bit_array&) override { m_v->invalidate(); }
-        void on_item_focus_change(t_size, t_size) override { m_v->invalidate(); }
-        void on_item_ensure_visible(t_size idx) override { m_v->ensure_visible((int)idx); }
+        void on_items_added(t_size p, t_size, metadb_handle_list_cref, const bit_array&) override { if (mine(p)) { unsorted(); changed(); } }
+        void on_items_reordered(t_size p, const t_size*, t_size) override { if (mine(p)) { unsorted(); changed(); } }
+        void on_items_removed(t_size p, const bit_array&, t_size, t_size) override { if (mine(p)) { m_v->m_anchor = -1; changed(); } }
+        void on_items_modified(t_size p, const bit_array&) override { if (mine(p)) changed(); }
+        void on_items_replaced(t_size p, const bit_array&, const pfc::list_base_const_t<playlist_callback::t_on_items_replaced_entry>&) override { if (mine(p)) changed(); }
+        void on_playlist_activate(t_size, t_size) override;
+        void on_playlists_reorder(const t_size*, t_size) override { changed(); }
+        void on_playlists_removed(const bit_array&, t_size, t_size) override { changed(); }
+        void on_playlist_renamed(t_size, const char*, t_size) override { changed(); }
+        void on_items_selection_change(t_size p, const bit_array&, const bit_array&) override { if (mine(p)) m_v->invalidate(); }
+        void on_item_focus_change(t_size p, t_size, t_size) override { if (mine(p)) m_v->invalidate(); }
+        void on_item_ensure_visible(t_size p, t_size idx) override { if (mine(p)) m_v->ensure_visible((int)idx); }
     };
+    t_size pl() const;
+    void play_item(t_size playlist, t_size item);
+    void switched();
+    void sync_view();
+    unsigned m_viewGen = 0;
 
     SkinEngine* m_engine = nullptr;
     bool m_table = false;

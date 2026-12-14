@@ -54,6 +54,10 @@ private:
     gfx::Rect edit_rect(int index) const;
     void clamp_scroll();
     void select(int index);
+    void remember_sel();
+    void show_selected();
+    void sync_with_view();
+    void ensure_visible(int index);
     void activate_selected();
     void new_playlist();
     void new_autoplaylist();
@@ -79,11 +83,14 @@ private:
     std::unordered_set<std::string> m_dirty;
     bool m_dirtyAll = false;
     int m_sel = -1, m_scroll = 0, m_editIndex = -1;
+    GUID m_selGuid{};
+    bool m_selHasGuid = false;
     GUID m_editGuid{};
     bool m_editHasGuid = false;
     std::string m_editOrigName;
     ToolbarHit m_hover = ToolbarHit::None;
     EditEnd m_pendingEnd = EditEnd::None;
+    unsigned m_viewGen = 0;
     bool m_refreshQueued = false, m_followActive = false;
 };
 

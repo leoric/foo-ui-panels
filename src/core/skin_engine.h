@@ -103,11 +103,19 @@ public:
 
     void repaint_all();
 
+    // The playlist the playlist panels show. It follows the active playlist until the playlist
+    // manager pins another one (selecting a row there); activating a playlist unpins it again.
+    // set_viewed_playlist returns false when the core can't identify playlists (older foobar2000),
+    // in which case the caller should activate the playlist instead.
+    t_size viewed_playlist();
+    bool set_viewed_playlist(t_size index);
+    unsigned viewed_generation() const { return m_viewGen; }
+
     static bool playback_ticking();
 
     void show_tray_menu();
 
-    static void add_files(const std::vector<std::string>& paths, t_size at = pfc_infinite);
+    static void add_files(const std::vector<std::string>& paths, t_size at = pfc_infinite, t_size playlist = pfc_infinite);
 
     bool theme_color(gfx::Color& out) const;
 
@@ -247,6 +255,9 @@ private:
     std::vector<std::string> m_wlOrder;
     std::string m_wlHover, m_wlCapture, m_wlFocus, m_wlDrag;
     int m_wlCursor = 0;
+    GUID m_viewGuid{};
+    bool m_viewPinned = false;
+    unsigned m_viewGen = 0;
     bool m_rendering = false;
 
     bool m_pvars_loaded = false;

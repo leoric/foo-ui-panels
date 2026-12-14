@@ -43,7 +43,13 @@ struct PlaylistManager::Events : playlist_callback_impl_base {
     void on_items_removed(t_size p, const bit_array&, t_size, t_size) override { m_v->mark_dirty(p); }
     void on_items_modified(t_size p, const bit_array&) override { m_v->mark_dirty(p); }
     void on_items_replaced(t_size p, const bit_array&, const pfc::list_base_const_t<t_on_items_replaced_entry>&) override { m_v->mark_dirty(p); }
-    void on_playlist_activate(t_size, t_size) override { m_v->m_followActive = true; m_v->schedule_refresh(); }
+    void on_playlist_activate(t_size, t_size p_new) override {
+        // Activated from anywhere: the cursor moves to the active playlist and the panels follow it.
+        if (m_v->m_engine) m_v->m_engine->set_viewed_playlist(pfc_infinite);
+        if (p_new != pfc_infinite) { m_v->m_sel = (int)p_new; m_v->remember_sel(); }
+        m_v->m_followActive = true;
+        m_v->schedule_refresh();
+    }
     void on_playlist_created(t_size, const char*, t_size) override { m_v->schedule_refresh(); }
     void on_playlists_reorder(const t_size*, t_size) override { m_v->schedule_refresh(); }
     void on_playlists_removed(const bit_array&, t_size, t_size) override { m_v->schedule_refresh(); }
@@ -77,8 +83,10 @@ void PlaylistManager::on_attached() {
     m_events = std::make_unique<Events>(this);
     const t_size active = playlist_manager::get()->get_active_playlist();
     m_sel = active == pfc_infinite ? -1 : (int)active;
+    remember_sel();
     m_followActive = true;
     m_dirtyAll = true;
+    if (m_engine) m_viewGen = m_engine->viewed_generation();
     refresh();
 }
 
@@ -169,7 +177,16 @@ void PlaylistManager::refresh() {
     m_dirty.clear();
     m_dirtyAll = false;
 
+    // The cursor follows its playlist (not its position) through reorders and removals.
+    const int oldSel = m_sel;
+    if (m_selHasGuid) {
+        const size_t found = find_by_guid(m_selGuid);
+        if (found != pfc_infinite && found < m_rows.size()) m_sel = (int)found;
+    }
     if (m_sel >= (int)m_rows.size()) m_sel = (int)m_rows.size() - 1;
+    const bool selMoved = m_sel != oldSel;
+    if (m_sel >= 0) remember_sel();
+    if (selMoved && m_sel >= 0) show_selected();
     if (m_editIndex >= 0) {
         const int idx = edit_target();
         if (idx < 0) { m_edit.reset(); m_editIndex = -1; }
@@ -213,6 +230,7 @@ void PlaylistManager::clamp_scroll() {
 }
 
 void PlaylistManager::paint(gfx::Canvas& cv) {
+    sync_with_view();
     const int W = cv.width(), H = cv.height();
     const ManagerLayout l = manager_layout(W);
     const gfx::Color bg = col("background", gfx::Color(20, 21, 26));
@@ -305,10 +323,46 @@ void PlaylistManager::on_mouse_leave() {
     if (m_hover != ToolbarHit::None) { m_hover = ToolbarHit::None; invalidate(); }
 }
 
+void PlaylistManager::remember_sel() {
+    m_selHasGuid = m_sel >= 0 && guid_of((size_t)m_sel, m_selGuid);
+}
+
+// The playlist panels show the selected playlist without activating it.
+void PlaylistManager::show_selected() {
+    if (m_sel < 0 || m_sel >= (int)m_rows.size()) return;
+    if (m_engine && m_engine->set_viewed_playlist((t_size)m_sel)) {
+        m_viewGen = m_engine->viewed_generation();  // our own change: nothing to adopt
+        return;
+    }
+    playlist_manager::get()->set_active_playlist((t_size)m_sel);  // the core can't pin a view: activate instead
+}
+
+void PlaylistManager::ensure_visible(int index) {
+    const ManagerLayout l = manager_layout(0);
+    m_scroll = scroll_into_view(m_scroll, index * l.row_h, (index + 1) * l.row_h, l.list_h(host()->bounds().h));
+    clamp_scroll();
+}
+
+// Something else changed which playlist the panels show (a search, an "add to current playlist",
+// an activation): the cursor goes where the panels went.
+void PlaylistManager::sync_with_view() {
+    if (!m_engine || m_viewGen == m_engine->viewed_generation()) return;
+    const t_size v = m_engine->viewed_playlist();
+    if (v != pfc_infinite && v >= m_rows.size()) return;  // a new playlist the list doesn't have yet: retry after the refresh
+    m_viewGen = m_engine->viewed_generation();
+    if (v != pfc_infinite && (int)v != m_sel) {
+        m_sel = (int)v;
+        remember_sel();
+        ensure_visible(m_sel);
+    }
+}
+
 void PlaylistManager::select(int index) {
     if (m_rows.empty()) return;
     index = std::max(0, std::min((int)m_rows.size() - 1, index));
     m_sel = index;
+    remember_sel();
+    show_selected();
     const ManagerLayout l = manager_layout(0);
     const int h = host()->bounds().h;
     m_scroll = scroll_into_view(m_scroll, index * l.row_h, (index + 1) * l.row_h, l.list_h(h));

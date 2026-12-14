@@ -226,30 +226,63 @@ void PlaylistView::table_header_menu(int x, int y) {
 }
 
 PlaylistView::Events::Events(PlaylistView* v)
-    : playlist_callback_single_impl_base(flag_on_items_added | flag_on_items_reordered | flag_on_items_removed |
-                                         flag_on_items_modified | flag_on_items_replaced | flag_on_playlist_switch |
-                                         flag_on_items_selection_change | flag_on_item_focus_change |
-                                         flag_on_item_ensure_visible),
+    : playlist_callback_impl_base(flag_on_items_added | flag_on_items_reordered | flag_on_items_removed |
+                                  flag_on_items_modified | flag_on_items_replaced | flag_on_playlist_activate |
+                                  flag_on_playlists_reorder | flag_on_playlists_removed | flag_on_playlist_renamed |
+                                  flag_on_items_selection_change | flag_on_item_focus_change |
+                                  flag_on_item_ensure_visible),
       m_v(v) {}
 
-std::string PlaylistView::scroll_state_key() const {
+// Activating a playlist (from anywhere) makes the panels follow it again.
+void PlaylistView::Events::on_playlist_activate(t_size, t_size) {
+    if (m_v->m_engine) m_v->m_engine->set_viewed_playlist(pfc_infinite);
+    m_v->switched();
+}
+
+t_size PlaylistView::pl() const {
+    return m_engine ? m_engine->viewed_playlist() : playlist_manager::get()->get_active_playlist();
+}
+
+// The panel is now showing a different playlist than it was: forget per-playlist view state.
+void PlaylistView::switched() {
+    m_restoreScroll = true;
+    m_anchor = -1;
+    m_sort = SortState{};
+    if (m_engine) m_viewGen = m_engine->viewed_generation();
+    m_dirty = true;
+    invalidate();
+}
+
+// The playlist manager pinned (or released) another playlist since the last paint.
+void PlaylistView::sync_view() {
+    if (m_engine && m_viewGen != m_engine->viewed_generation()) switched();
+}
+
+void PlaylistView::play_item(t_size playlist, t_size item) {
     auto pm = playlist_manager::get();
+    if (pm->get_active_playlist() != playlist) pm->set_active_playlist(playlist);
+    pm->playlist_execute_default_action(playlist, item);
+}
+
+std::string PlaylistView::scroll_state_key() const {
+    auto pm = playlist_manager::get(); const t_size vp = pl();
     pfc::string8 name;
-    const t_size i = pm->get_active_playlist();
-    if (i != pfc_infinite) pm->playlist_get_name(i, name);
+    if (vp != pfc_infinite) pm->playlist_get_name(vp, name);
     return std::string("playlist.scroll.") + name.c_str();
 }
 
 void PlaylistView::on_attached() {
     if (!m_events) m_events = std::make_unique<Events>(this);
+    if (m_engine) m_viewGen = m_engine->viewed_generation();
     if (m_table) m_layout = GroupedRows(0, kTableRowH);
 }
 
 const GroupedRows& PlaylistView::layout() {
+    sync_view();
     if (!m_dirty) return m_layout;
     g_pl.ensure();
-    auto pm = playlist_manager::get();
-    const t_size n = pm->activeplaylist_get_item_count();
+    auto pm = playlist_manager::get(); const t_size vp = pl();
+    const t_size n = pm->playlist_get_item_count(vp);
     if (m_table) {
         m_layout.set_groups(n ? std::vector<size_t>{ n } : std::vector<size_t>{});
         m_dirty = false;
@@ -257,7 +290,7 @@ const GroupedRows& PlaylistView::layout() {
     }
     std::vector<std::string> keys(n);
     for (t_size i = 0; i < n; ++i) {
-        metadb_handle_ptr h; pm->activeplaylist_get_item_handle(h, i);
+        metadb_handle_ptr h; pm->playlist_get_item_handle(h, vp, i);
         keys[i] = fmt(h, g_pl.key).c_str();
     }
     m_layout.set_groups(GroupedRows::runs(keys));
@@ -300,7 +333,7 @@ void PlaylistView::paint(gfx::Canvas& cv) {
 
     const GroupedRows& L = layout();
     const int HEADER_H = L.header_h(), ROW_H = L.row_h();
-    auto pm = playlist_manager::get();
+    auto pm = playlist_manager::get(); const t_size vp = pl();
     metadb_handle_ptr np; playback_control::get()->get_now_playing(np);
 
     if (m_restoreScroll && m_engine) {
@@ -311,10 +344,10 @@ void PlaylistView::paint(gfx::Canvas& cv) {
         metadb_handle_ptr target = m_engine->take_scroll_to_track();
         if (target.is_valid()) {
             m_restoreScroll = false;
-            const t_size count = pm->activeplaylist_get_item_count();
+            const t_size count = pm->playlist_get_item_count(vp);
             for (t_size i = 0; i < count; ++i) {
                 metadb_handle_ptr h;
-                pm->activeplaylist_get_item_handle(h, i);
+                pm->playlist_get_item_handle(h, vp, i);
                 if (h == target) {
                     m_scroll = L.reveal(m_scroll, (int)i, view_h());
                     break;
@@ -345,7 +378,7 @@ void PlaylistView::paint(gfx::Canvas& cv) {
         if (y >= H) break;
         const t_size first = L.group_start(g), count = L.group_size(g);
         if (y + HEADER_H > 0) {
-            metadb_handle_ptr h0; pm->activeplaylist_get_item_handle(h0, first);
+            metadb_handle_ptr h0; pm->playlist_get_item_handle(h0, vp, first);
             {
                 pfc::string8 cov = fmt(h0, g_pl.cover);
                 draw_cover_thumb(cv, cov.get_ptr(), h0, 160, 5, y + 4, 38, 38);
@@ -371,9 +404,9 @@ void PlaylistView::paint(gfx::Canvas& cv) {
         y += HEADER_H;
         for (t_size idx = first; idx < first + count && y < H; ++idx) {
             if (y + ROW_H > 0) {
-                metadb_handle_ptr h; pm->activeplaylist_get_item_handle(h, idx);
+                metadb_handle_ptr h; pm->playlist_get_item_handle(h, vp, idx);
                 bool playing = np.is_valid() && h == np;
-                bool selected = pm->activeplaylist_is_item_selected(idx);
+                bool selected = pm->playlist_is_item_selected(vp, idx);
                 if (playing) {
                     fill_gradient_v(cv, 2, y, W - 4, ROW_H, hl);
                 } else if (selected) {
@@ -408,7 +441,7 @@ void PlaylistView::paint(gfx::Canvas& cv) {
     }
 
     if (m_dragging && m_drop_idx >= 0) {
-        const t_size n = pm->activeplaylist_get_item_count();
+        const t_size n = pm->playlist_get_item_count(vp);
         int ly = (t_size)m_drop_idx < n ? L.item_top(m_drop_idx) : (n ? L.item_top((int)n - 1) + ROW_H : 0);
         ly += top - m_scroll;
         cv.fill_rect(gfx::Rect{ 2, ly - 1, W - 4, 2 }, gfx::Color(std::min(255, hl.r + 80), std::min(255, hl.g + 80), std::min(255, hl.b + 80)));
@@ -420,8 +453,8 @@ void PlaylistView::paint_table(gfx::Canvas& cv, int W, int H, int top, gfx::Colo
     auto col = [this](const char* role, gfx::Color def) { return m_engine ? m_engine->color("playlist", role, def) : def; };
     const GroupedRows& L = layout();
     const int ROW_H = L.row_h();
-    auto pm = playlist_manager::get();
-    const int n = (int)pm->activeplaylist_get_item_count();
+    auto pm = playlist_manager::get(); const t_size vp = pl();
+    const int n = (int)pm->playlist_get_item_count(vp);
     metadb_handle_ptr np; playback_control::get()->get_now_playing(np);
     const std::vector<CustomColumn> custom = custom_columns();
     const std::vector<HeaderColumn> cols = columns(W);
@@ -430,9 +463,9 @@ void PlaylistView::paint_table(gfx::Canvas& cv, int W, int H, int top, gfx::Colo
         const int y = idx * ROW_H - m_scroll + top;
         if (y >= H) break;
         if (y + ROW_H <= top) continue;
-        metadb_handle_ptr h; pm->activeplaylist_get_item_handle(h, idx);
+        metadb_handle_ptr h; pm->playlist_get_item_handle(h, vp, idx);
         const bool playing = np.is_valid() && h == np;
-        const bool selected = pm->activeplaylist_is_item_selected(idx);
+        const bool selected = pm->playlist_is_item_selected(vp, idx);
         if (playing)       fill_gradient_v(cv, 2, y, W - 4, ROW_H, hl);
         else if (selected) fill_alpha(cv, 2, y, W - 4, ROW_H, hl, 90);
         else if (idx % 2)  fill_alpha(cv, 0, y, W, ROW_H, gfx::Color(255, 255, 255), 6);
@@ -523,24 +556,24 @@ void PlaylistView::sort_by(ColumnRef c) {
         if (spec == "@stars") spec = playlist_sort_format(PlaylistColumn::Rating);
     }
     if (spec.empty() || spec[0] == '@') return;
-    auto pm = playlist_manager::get();
-    const t_size n = pm->activeplaylist_get_item_count();
+    auto pm = playlist_manager::get(); const t_size vp = pl();
+    const t_size n = pm->playlist_get_item_count(vp);
     const auto& tf = script(spec);
     std::vector<std::string> keys(n);
     for (t_size i = 0; i < n; ++i) {
-        metadb_handle_ptr h; pm->activeplaylist_get_item_handle(h, i);
+        metadb_handle_ptr h; pm->playlist_get_item_handle(h, vp, i);
         keys[i] = fmt(h, tf).c_str();
     }
     const std::vector<size_t> order = sort_order(ui::collation_ranks(keys), s.desc);
     if (n > 1) {
-        pm->activeplaylist_undo_backup();
+        pm->playlist_undo_backup(vp);
         m_sorting = true;
-        pm->activeplaylist_reorder_items(order.data(), n);
+        pm->playlist_reorder_items(vp, order.data(), n);
         m_sorting = false;
     }
     m_sort = s;
     m_anchor = -1;
-    const t_size focus = pm->activeplaylist_get_focus_item();
+    const t_size focus = pm->playlist_get_focus_item(vp);
     if (focus != pfc_infinite) ensure_visible((int)focus);
     invalidate();
 }
@@ -601,42 +634,42 @@ void PlaylistView::on_click(int x, int y, bool dbl, bool shift, bool ctrl) {
     int idx = item_at(y);
     if (idx < 0 && dbl) idx = group_first_at(y);
     if (idx < 0) return;
-    auto pm = playlist_manager::get();
+    auto pm = playlist_manager::get(); const t_size vp = pl();
     const int star = star_under(x);
     if (!dbl && !shift && !ctrl && star) {
-        metadb_handle_ptr h; pm->activeplaylist_get_item_handle(h, idx);
+        metadb_handle_ptr h; pm->playlist_get_item_handle(h, vp, idx);
         if (m_engine) m_engine->set_rating(h, star);
         invalidate();
         return;
     }
     if (shift && m_anchor >= 0) {
         int a = m_anchor < idx ? m_anchor : idx, b = m_anchor < idx ? idx : m_anchor;
-        pm->activeplaylist_clear_selection();
-        pm->activeplaylist_set_selection(bit_array_range(a, b - a + 1, true), bit_array_true());
+        pm->playlist_clear_selection(vp);
+        pm->playlist_set_selection(vp, bit_array_range(a, b - a + 1, true), bit_array_true());
     } else if (ctrl) {
-        pm->activeplaylist_set_selection_single(idx, !pm->activeplaylist_is_item_selected(idx));
+        pm->playlist_set_selection_single(vp, idx, !pm->playlist_is_item_selected(vp, idx));
         m_anchor = idx;
     } else {
-        pm->activeplaylist_clear_selection();
-        pm->activeplaylist_set_selection_single(idx, true);
+        pm->playlist_clear_selection(vp);
+        pm->playlist_set_selection_single(vp, idx, true);
         m_anchor = idx;
     }
-    pm->activeplaylist_set_focus_item(idx);
-    if (dbl) pm->activeplaylist_execute_default_action(idx);
+    pm->playlist_set_focus_item(vp, idx);
+    if (dbl) play_item(vp, idx);
     invalidate();
 }
 
 void PlaylistView::on_rclick(int x, int y) {
-    auto pm = playlist_manager::get();
+    auto pm = playlist_manager::get(); const t_size vp = pl();
     int idx = item_at(y);
-    if (idx >= 0 && !pm->activeplaylist_is_item_selected(idx)) {
-        pm->activeplaylist_clear_selection();
-        pm->activeplaylist_set_selection_single(idx, true);
-        pm->activeplaylist_set_focus_item(idx);
+    if (idx >= 0 && !pm->playlist_is_item_selected(vp, idx)) {
+        pm->playlist_clear_selection(vp);
+        pm->playlist_set_selection_single(vp, idx, true);
+        pm->playlist_set_focus_item(vp, idx);
         m_anchor = idx;
         invalidate();
     }
-    metadb_handle_list sel; pm->activeplaylist_get_selected_items(sel);
+    metadb_handle_list sel; pm->playlist_get_selected_items(vp, sel);
     if (sel.get_count() == 0) return;
     ui::track_context_menu(*host(), x, y, sel);
     invalidate();
@@ -734,11 +767,11 @@ void PlaylistView::on_mouse_down(const ui::MouseEvent& e) {
         if (e.double_click) { on_click(e.x, e.y, true, false, false); return; }
         const bool shift = (e.mods & ui::kShift) != 0, ctrl = (e.mods & ui::kCtrl) != 0;
         const int idx = item_at(e.y);
-        auto pm = playlist_manager::get();
+        auto pm = playlist_manager::get(); const t_size vp = pl();
         const bool onStars = star_under(e.x) != 0;
-        m_press_deferred = idx >= 0 && !shift && !ctrl && !onStars && pm->activeplaylist_is_item_selected(idx);
+        m_press_deferred = idx >= 0 && !shift && !ctrl && !onStars && pm->playlist_is_item_selected(vp, idx);
         if (!m_press_deferred) on_click(e.x, e.y, false, shift, ctrl);
-        if (idx >= 0 && !onStars && pm->activeplaylist_is_item_selected(idx)) {
+        if (idx >= 0 && !onStars && pm->playlist_is_item_selected(vp, idx)) {
             m_press_idx = idx; m_press_y = e.y; m_dragging = false; m_drop_idx = -1;
             host()->capture_mouse(true);
         }
@@ -777,16 +810,16 @@ void PlaylistView::on_mouse_up(const ui::MouseEvent& e) {
 }
 
 void PlaylistView::finish_drag(int y) {
-    auto pm = playlist_manager::get();
-    const t_size n = pm->activeplaylist_get_item_count();
+    auto pm = playlist_manager::get(); const t_size vp = pl();
+    const t_size n = pm->playlist_get_item_count(vp);
     pfc::bit_array_bittable mask(n);
-    pm->activeplaylist_get_selection_mask(mask);
+    pm->playlist_get_selection_mask(vp, mask);
     std::vector<bool> sel(n);
     for (t_size i = 0; i < n; ++i) sel[i] = mask.get(i);
     const std::vector<size_t> order = drop_order(sel, (size_t)drop_index_at(y));
     if (order.empty()) return;
-    pm->activeplaylist_undo_backup();
-    pm->activeplaylist_reorder_items(order.data(), n);
+    pm->playlist_undo_backup(vp);
+    pm->playlist_reorder_items(vp, order.data(), n);
     m_anchor = -1;
 }
 
@@ -802,25 +835,25 @@ void PlaylistView::on_timer(int id) {
 }
 
 void PlaylistView::on_drop_files(const std::vector<std::string>& paths, int, int y) {
-    SkinEngine::add_files(paths, (t_size)drop_index_at(y));
+    SkinEngine::add_files(paths, (t_size)drop_index_at(y), pl());
 }
 
 void PlaylistView::move_focus(int idx, unsigned mods) {
-    auto pm = playlist_manager::get();
-    const int n = (int)pm->activeplaylist_get_item_count();
+    auto pm = playlist_manager::get(); const t_size vp = pl();
+    const int n = (int)pm->playlist_get_item_count(vp);
     if (n <= 0) return;
     if (idx < 0) idx = 0;
     if (idx >= n) idx = n - 1;
     if (mods & ui::kShift) {
-        if (m_anchor < 0) { m_anchor = (int)pm->activeplaylist_get_focus_item(); if (m_anchor < 0 || m_anchor >= n) m_anchor = idx; }
+        if (m_anchor < 0) { m_anchor = (int)pm->playlist_get_focus_item(vp); if (m_anchor < 0 || m_anchor >= n) m_anchor = idx; }
         const int a = std::min(m_anchor, idx), b = std::max(m_anchor, idx);
-        pm->activeplaylist_set_selection(bit_array_true(), bit_array_range(a, b - a + 1, true));
+        pm->playlist_set_selection(vp, bit_array_true(), bit_array_range(a, b - a + 1, true));
     } else if (!(mods & ui::kCtrl)) {
-        pm->activeplaylist_clear_selection();
-        pm->activeplaylist_set_selection_single(idx, true);
+        pm->playlist_clear_selection(vp);
+        pm->playlist_set_selection_single(vp, idx, true);
         m_anchor = idx;
     }
-    pm->activeplaylist_set_focus_item(idx);
+    pm->playlist_set_focus_item(vp, idx);
     ensure_visible(idx);
 }
 
@@ -828,12 +861,12 @@ bool PlaylistView::find_as_you_type(int key) {
     if (!typeahead_key(key, !m_find.empty())) return false;
     m_find += (char)key;
     host()->set_timer(kTimerFind, kFindResetMs);
-    auto pm = playlist_manager::get();
-    const t_size n = pm->activeplaylist_get_item_count();
+    auto pm = playlist_manager::get(); const t_size vp = pl();
+    const t_size n = pm->playlist_get_item_count(vp);
     if (!n) return true;
     g_pl.ensure();
-    const int hit = typeahead_find(n, pm->activeplaylist_get_focus_item(), m_find.size(), [&](size_t i) {
-        metadb_handle_ptr h; pm->activeplaylist_get_item_handle(h, i);
+    const int hit = typeahead_find(n, pm->playlist_get_focus_item(vp), m_find.size(), [&](size_t i) {
+        metadb_handle_ptr h; pm->playlist_get_item_handle(h, vp, i);
         return starts_with_upper(fmt(h, g_pl.title).c_str(), m_find) ||
                starts_with_upper(fmt(h, g_pl.artist).c_str(), m_find);
     });
@@ -842,28 +875,28 @@ bool PlaylistView::find_as_you_type(int key) {
 }
 
 bool PlaylistView::on_key_down(int key, unsigned mods) {
-    auto pm = playlist_manager::get();
+    auto pm = playlist_manager::get(); const t_size vp = pl();
     if (key == 'A' && (mods & ui::kCtrl) && !(mods & ui::kAlt)) {
-        pm->activeplaylist_set_selection(bit_array_true(), bit_array_true());
+        pm->playlist_set_selection(vp, bit_array_true(), bit_array_true());
         invalidate();
         return true;
     }
     if ((key == ui::kKeyDelete || key == ui::kKeyBackspace) && !(mods & (ui::kCtrl | ui::kAlt))) {
-        pm->activeplaylist_undo_backup();
-        pm->activeplaylist_remove_selection();
+        pm->playlist_undo_backup(vp);
+        pm->playlist_remove_selection(vp);
         m_anchor = -1;
         invalidate();
         return true;
     }
     if (mods & ui::kAlt) return false;
-    const int n = (int)pm->activeplaylist_get_item_count();
-    int focus = (int)pm->activeplaylist_get_focus_item();
+    const int n = (int)pm->playlist_get_item_count(vp);
+    int focus = (int)pm->playlist_get_focus_item(vp);
     if (focus < 0 || focus >= n) focus = -1;
     const int page = std::max(1, view_h() / m_layout.row_h() - 1);
     const int to = list_nav(key, focus, n, page);
     if (to >= 0) { move_focus(to, mods); return true; }
     if (key == ui::kKeyEnter) {
-        if (focus >= 0) pm->activeplaylist_execute_default_action(focus);
+        if (focus >= 0) play_item(vp, focus);
         return true;
     }
     if (!(mods & ui::kCtrl)) return find_as_you_type(key);
